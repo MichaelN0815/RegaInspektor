@@ -1,4 +1,5 @@
 # Rega-Inspektor
+![Downloads](https://img.shields.io/github/downloads/MichaelN0815/RegaInspektor/total?style=flat-square&color=blue) ![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/MichaelN0815/RegaInspektor/latest/total)
 
 Zeigt die Objekte der ReGa einer oder mehrerer CCUs (OpenCCU, CCU3) mit ihren Eigenschaften an: Geräte mit Kanälen und Datenpunkten, Systemvariablen, Programme, Räume, Gewerke und mehr. Auf Wunsch zeichnet er Meldungen live auf. Läuft unter Windows, Linux und macOS.
 
