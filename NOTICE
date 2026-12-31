@@ -1,0 +1,40 @@
+Rega-Inspektor
+Copyright (C) 2026 MichaelN0815
+https://github.com/MichaelN0815/RegaInspektor
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program (file LICENSE). If not, see <https://www.gnu.org/licenses/>.
+
+
+Additional term under section 7(b) of the GNU General Public License, version 3:
+
+You must preserve the following author attribution, including the link, in this
+file and in the Appropriate Legal Notices displayed by the program (the "Info"
+dialog), in original and modified versions:
+
+    Based on Rega-Inspektor by MichaelN0815
+    https://github.com/MichaelN0815/RegaInspektor
+
+
+Third-party material:
+
+rega_inspektor/timemodule.py is derived from the WebUI of OpenCCU-Base
+(https://github.com/OpenCCU/OpenCCU-Base, files system.fn and programs.fn),
+licensed under the Apache License 2.0, see licenses/Apache-2.0.txt. It has been
+translated to Python and modified.
+
+The prebuilt packages (Releases) additionally contain unmodified copies of
+Python (PSF License, https://www.python.org), PyQt6 (GPL version 3,
+https://www.riverbankcomputing.com/software/pyqt/), Qt 6 (LGPL version 3,
+https://www.qt.io, source code: https://download.qt.io) and the libraries these
+depend on, the Linux package also keyring (MIT License) and its dependencies.
+The source code of Rega-Inspektor for each release is available on the same page.
