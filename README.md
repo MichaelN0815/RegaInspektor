@@ -2,6 +2,9 @@
 
 Zeigt die Objekte der ReGa einer oder mehrerer CCUs (OpenCCU, CCU3) mit ihren Eigenschaften an: Geräte mit Kanälen und Datenpunkten, Systemvariablen, Programme, Räume, Gewerke und mehr. Auf Wunsch zeichnet er Meldungen live auf. Läuft unter Windows, Linux und macOS.
 
+<img width="1920" height="1032" alt="grafik" src="https://github.com/user-attachments/assets/d679d902-2b3c-4720-ae7b-7767924dd1d9" />
+
+
 ## Installation
 
 ### Ohne Python
