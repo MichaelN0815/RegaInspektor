@@ -51,7 +51,11 @@ def read(path):
 
 def write(path, text):
     """UTF-8 mit BOM, sonst zeigen manche Windows-Programme die Umlaute falsch an."""
-    file = QSaveFile(path)          # ersetzt die alte Datei erst, wenn alles geschrieben ist
     data = codecs.BOM_UTF8 + text.encode("utf-8")
+    try:
+        decode(data)
+    except ScriptFileError as err:
+        raise ScriptFileError(f"Nicht exportiert, der Import würde die Datei ablehnen:\n{err}") from err
+    file = QSaveFile(path)          # ersetzt die alte Datei erst, wenn alles geschrieben ist
     if not (file.open(QIODevice.OpenModeFlag.WriteOnly) and file.write(data) == len(data) and file.commit()):
         raise ScriptFileError(f"Die Datei lässt sich nicht schreiben: {file.errorString()}")

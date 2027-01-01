@@ -7,7 +7,7 @@ from datetime import datetime
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from . import catalog, constants as c
+from . import constants as c
 from .jsonapi import CcuError, CertificateChanged, ConnectionFailed, JsonApi, LoginFailed
 from .rega import Change, Rega
 
@@ -221,7 +221,7 @@ class CcuSession(QObject):
         for oid, info in infos.items():
             state = (info.time, info.value)
             if self._last.get(oid) != state:
-                if info.text != catalog.NO_VALUE:
+                if not info.no_value:
                     entries.append((kind if oid in self._last else START, Change(oid, *state)))
                 self._last[oid] = self._just_read[oid] = state
         if entries:

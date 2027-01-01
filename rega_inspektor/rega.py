@@ -40,6 +40,7 @@ class ObjectInfo:
     kind: str = ""                      # Typ einer Systemvariablen: Logik, Werte, Text ...
     hint: str = ""                      # Klartext des (verwendeten) Zeitmoduls
     inactive: bool = False              # abgeschaltetes Programm
+    no_value: bool = False              # Gerätedatenpunkt ohne Wert, text ist dann catalog.NO_VALUE
 
     def text_for(self, value):
         """Klartext zu einem anderen Wert desselben Objekts."""
@@ -57,6 +58,7 @@ class Property:
     live_id: str = ""                               # ID, wenn der Wert abonnierbar ist
     time: str = ""
     hint: str = ""
+    group: bool = False         # Überschrift mit Unterzeilen, auch wenn es gerade keine gibt
 
 
 @dataclass
@@ -165,8 +167,6 @@ def with_unit(value, unit):
 
 
 def time_and_text(time, text):
-    if text == catalog.NO_VALUE:
-        return text
     return " | ".join(filter(None, ("nie" if catalog.is_never(time) else time, text)))
 
 
@@ -218,20 +218,23 @@ class Rega:
                                                 for name, value in zip(names, cells)])
 
     def read_logs(self):
-        """Das Ende der Protokolle aller Quellen, nach Zeit sortiert."""
+        """Das Ende aller Protokolle: (Einträge nach Zeit sortiert, nicht lesbare Dateien)."""
         # an den Bytes 0 und 255 würde die ReGa die Ausgabe abschneiden
         parts = "".join(f'o="";e="";system.Exec("tail -c {c.LOG_TAIL_BYTES} {path} | tr -d \'\\\\000\\\\377\'",&o,&e);'
-                        'Write(o.UriEncode()#"\n");' for path in c.LOG_FILES)
+                        'Write(o.UriEncode()#"\t"#e.UriEncode()#"\n");' for path in c.LOG_FILES)
         answer = self.run(f'string o;string e;Write(system.Date("%Y-%m-%d")#"\n");{parts}Write("{END_MARK}");')
         today, *files = answer.split("\n")
         if files[-1:] != [END_MARK]:
             raise ConnectionFailed("Das Protokoll ließ sich nicht vollständig lesen.")
-        entries = []
-        for text in files[:-1]:
+        entries, unreadable = [], []
+        for path, answer in zip(c.LOG_FILES, files):
+            text, _, error = answer.partition("\t")
+            if error:
+                unreadable.append(path.rpartition("/")[2])
             # zeilenweise dekodieren, die Programme auf der CCU schreiben verschiedene Zeichensätze
             lines = [decode_bytes(raw.rstrip(b"\r")) for raw in unquote_to_bytes(text).split(b"\n")]
             entries += logfile.parse(lines, today)
-        return sorted(entries, key=lambda entry: entry.time)
+        return sorted(entries, key=lambda entry: entry.time), unreadable
 
     def _records(self, script):
         """Führt ein Skript aus, das je Datensatz eine Zeile schreibt."""
@@ -292,12 +295,12 @@ class Rega:
                 row += [""] * (13 - len(row))
                 oid, otype, name, info, value, time, unit, vtype, name0, name1, entries, subtype, active = row[:13]
                 value = clean_value(value, vtype)
-                text = (catalog.NO_VALUE if otype in catalog.ASKS_DEVICE_TYPES and catalog.is_never(time)
-                        else value_text(value, name0, name1, entries))
+                no_value = otype in catalog.ASKS_DEVICE_TYPES and catalog.is_never(time)
+                text = catalog.NO_VALUE if no_value else value_text(value, name0, name1, entries)
                 result[oid] = ObjectInfo(oid, otype, name, info, value, text, time,
                                          html.unescape(unit), (name0, name1, entries),
                                          kind=catalog.value_kind(otype, vtype, subtype),
-                                         inactive=active == "false")
+                                         inactive=active == "false", no_value=no_value)
         self._add_time_modules(result)
         return result
 
@@ -502,13 +505,13 @@ class Rega:
         rows = self._records("string n;string d;object k;object p;"
                              f"object o=dom.GetObject({oid});if(o){{{loop}}}")
         infos = self.describe([row[0] for row in rows])
-        group = Property("Datenpunkte", f"{len(rows)}")
+        group = Property("Datenpunkte", f"{len(rows)}", group=True)
         for dp_id, number, hss_type in rows:
             dp = infos.get(dp_id)
             if dp:
                 group.children.append(Property(
                     f"{number}.{hss_type or dp.name}", with_unit(dp.value, dp.unit),
-                    time_and_text(dp.time, dp.text),
+                    dp.text if dp.no_value else time_and_text(dp.time, dp.text),
                     refs=[dp], live_id=dp_id if dp.type in catalog.LIVE_TYPES else "", time=dp.time))
         return group
 
@@ -518,7 +521,7 @@ class Rega:
             'Write(m.UriEncode()#"\\t"#o.MetaData(m).ToString().UriEncode()#"\\n");}}')
         if not rows:
             return []
-        return [Property("MetaData", f"{len(rows)}", children=[
+        return [Property("MetaData", f"{len(rows)}", group=True, children=[
             Property(row[0], html.unescape(row[1]) if row[0] == "UNIT" else row[1]) for row in rows])]
 
     def _paramsets(self, oid):
@@ -531,7 +534,7 @@ class Rega:
         return [self._device_description(target), self._master(target)]
 
     def _device_description(self, target):
-        group = Property("Gerätebeschreibung", "")
+        group = Property("Gerätebeschreibung", "", group=True)
         try:
             data = self.api.call("Interface.getDeviceDescription", **target)
         except ConnectionFailed:
@@ -544,7 +547,7 @@ class Rega:
         return group
 
     def _master(self, target):
-        group = Property("Paramset MASTER", "")
+        group = Property("Paramset MASTER", "", group=True)
         target = {**target, "paramsetKey": "MASTER"}
         try:
             values = self.api.call("Interface.getParamset", **target)

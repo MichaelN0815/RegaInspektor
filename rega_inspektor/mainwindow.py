@@ -393,12 +393,16 @@ class MainWindow(QMainWindow):
             if after.get(name) != before.get(name) or name in dialog.passwords:
                 self._drop_session(name)
         self._save()
-        self._fill_ccus(self.ccu_box.currentText())
+        current = self.ccu_box.currentText()
+        if after.get(current) != before.get(current):
+            self.log_window.forget()    # gleicher Name, aber vielleicht eine andere CCU
+        self._fill_ccus(current)
 
     def _drop_session(self, name):
         session = self.sessions.pop(name, None)
         self.systems.pop(name, None)
-        self._set_details_job(None)     # eine Antwort kommt nicht mehr
+        if name == self.ccu_box.currentText():
+            self._set_details_job(None)     # eine Antwort kommt nicht mehr
         self._show_system()
         if session:
             self.script_window.connection_lost(name)
@@ -754,7 +758,7 @@ class MainWindow(QMainWindow):
             self.back_button.setEnabled(False)
             self._load_details(item.data(0, ROLE_INFO).id)
 
-    def _load_details(self, oid):
+    def _load_details(self, oid, show_wait=True):
         job = object()
 
         def done(details):
@@ -767,12 +771,12 @@ class MainWindow(QMainWindow):
                 self._set_details_job(None)
 
         if self._submit("details", lambda rega: rega.details(oid, True), done, failed):
-            self._set_details_job(job)
+            self._set_details_job(job, show_wait)
 
-    def _set_details_job(self, job):
-        """Solange Eigenschaften geladen werden, zeigt der Mauszeiger den Wartekringel."""
+    def _set_details_job(self, job, show_wait=True):
+        """Solange gewählte Eigenschaften geladen werden, zeigt der Mauszeiger den Wartekringel."""
         self._details_job = job
-        if job:
+        if job and show_wait:
             self.main_split.setCursor(Qt.CursorShape.WaitCursor)
         else:
             self.main_split.unsetCursor()
@@ -850,7 +854,7 @@ class MainWindow(QMainWindow):
 
     def _prop_item(self, prop, order):
         name = catalog.DISPLAY_NAMES.get(prop.name, prop.name)
-        item = PropertyItem((name,), name, order, group=bool(prop.children))
+        item = PropertyItem((name,), name, order, group=prop.group)
         item.setData(0, ROLE_PROP, prop)
         set_cell(item, P_VALUE, prop.value)
         set_cell(item, P_TEXT, prop.text)
@@ -1109,8 +1113,12 @@ class MainWindow(QMainWindow):
             self._reread_timer.start()
 
     def _reread(self):
-        if self.current and not self._details_job:      # sonst verdrängt es die neue Auswahl
-            self._load_details(self.current.id)
+        if self._details_job:
+            # Würde die laufende Abfrage verdrängen. Die kann aber älter sein als die
+            # Meldung, deshalb danach trotzdem neu lesen.
+            self._reread_timer.start()
+        elif self.current:
+            self._load_details(self.current.id, show_wait=False)
 
     def _update_history_filter(self):
         only = self.only_selection.isChecked()

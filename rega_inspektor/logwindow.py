@@ -83,16 +83,20 @@ class LogWindow(QWidget):
 
     def set_ccu(self, name):
         if name != self._ccu:
-            self._entries = []
-            self._job = None        # die Antwort der vorigen CCU gehört nicht mehr hierher
-            self._fill()
-            self._state.clear()
+            self.forget()
         self._ccu = name
         self.setWindowTitle(f"{_TITLE} - {name}" if name else _TITLE)
         self._target.setText(f"CCU: {name or 'keine'}")
         self._button.setEnabled(bool(name) and not self._job)
         if name and self.isVisible() and not self._entries:
             self.reload()
+
+    def forget(self):
+        """Was hier steht oder noch kommt, stammt von einer anderen CCU."""
+        self._entries = []
+        self._job = None
+        self._fill()
+        self._state.clear()
 
     def connection_lost(self, name):
         if name == self._ccu and self._job:
@@ -105,11 +109,12 @@ class LogWindow(QWidget):
             return
         job = self._job = object()
 
-        def done(entries):
+        def done(result):
             if job is self._job:
-                self._entries = entries
+                self._entries, unreadable = result
                 self._fill()
-                self._finish(f"{len(entries)} Einträge")
+                missing = f", nicht lesbar: {', '.join(unreadable)}" if unreadable else ""
+                self._finish(f"{len(self._entries)} Einträge{missing}")
 
         def failed(error):
             if job is self._job:
