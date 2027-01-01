@@ -36,6 +36,14 @@ class Settings:
     def get_bool(self, key, default):
         return str(self.get(key, default)).lower() in ("true", "1")
 
+    def get_int(self, key, default, limits):
+        """Ganze Zahl innerhalb der Grenzen, sonst der Vorgabewert."""
+        try:
+            value = int(self.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        return value if limits[0] <= value <= limits[1] else default
+
     def set(self, key, value):
         self._store.setValue(key, value)
 
@@ -69,6 +77,16 @@ class Settings:
 
     def save_pins(self, pins):
         self.set("pins", json.dumps({name: sorted(ids) for name, ids in pins.items() if ids}))
+
+    def load_list_widths(self, columns):
+        """Spaltenbreiten der Liste links: {Typ: [Breite, ...]}, defekte Einträge werden übergangen."""
+        low, high = c.COLUMN_WIDTHS
+        return {key: sizes for key, sizes in self._get_json("list_widths", {}).items()
+                if isinstance(sizes, list) and len(sizes) == columns
+                and all(isinstance(size, int) and low <= size <= high for size in sizes)}
+
+    def save_list_widths(self, widths):
+        self.set("list_widths", json.dumps(widths))
 
     def sync(self):
         self._store.sync()

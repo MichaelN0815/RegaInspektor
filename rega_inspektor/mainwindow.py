@@ -5,22 +5,24 @@ import sqlite3
 from collections import deque
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QAction, QFontDatabase, QKeySequence
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QApplication, QComboBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QTreeWidgetItem, QVBoxLayout,
     QWidget)
 
 from . import __version__, catalog, constants as c, passwords, theme
-from .dialogs import CcuListDialog, WriteDialog
+from .dialogs import CcuListDialog, ViewDialog, WriteDialog
 from .history import HistoryStore, history_path
 from .jsonapi import CcuError, CertificateChanged, ConnectionFailed, LoginFailed
+from .logwindow import LogWindow
 from .rega import Property, time_and_text, value_text, with_unit
 from .scriptwindow import ScriptWindow
 from .search import TreeSearch
 from .session import CcuSession, NOTE, now_text
 from .settings import Settings
-from .views import (CopyTable, CopyTree, HistoryFilter, HistoryModel, full_text, set_cell, set_hint)
+from .views import (
+    CopyTable, CopyTree, HistoryFilter, HistoryModel, PropertyItem, PropertyTree, full_text, set_cell, set_hint)
 
 ROLE_INFO = Qt.ItemDataRole.UserRole        # ObjectInfo in der Liste links
 ROLE_LOADED = Qt.ItemDataRole.UserRole + 1  # Zweig ist geladen
@@ -28,6 +30,7 @@ ROLE_PROP = Qt.ItemDataRole.UserRole        # Property rechts
 
 LIST_HEADERS = ("Name", "State", "Zeitstempel", "ID", "Typ", "Information")
 L_NAME, L_STATE, L_TIME, L_ID, L_TYPE, L_INFO = range(6)
+BASE_WIDTHS = ""            # Schlüssel der Ausgangsbreiten in _list_widths
 PROP_HEADERS = ("Eigenschaft", "Wert", "Klartext / Zeit")
 P_NAME, P_VALUE, P_TEXT = range(3)
 
@@ -46,14 +49,23 @@ class MainWindow(QMainWindow):
         self.current = None         # angezeigtes Objekt: ObjectInfo
         self.selection_ids = []     # Datenpunkte der Auswahl für das Abo
         self.back = []              # vorher angezeigte IDs
+        self._details_job = None    # laufende Abfrage der Eigenschaften
         self._live_props = {}       # {ID: Zeilen rechts, die den Wert zeigen}
         self._items = {}            # {ID: Zeilen links}
         self._shown_list = ()       # (CCU, Typ) der Liste links
+        self._list_widths = {}      # {Typ: Spaltenbreiten links}, BASE_WIDTHS für noch nicht gezeigte Typen
+        self._widths_type = ""      # Typ, zu dem die jetzigen Breiten gehören
         self._expanded_ids = set()
         self._current_id = ""
         self._list_token = object() # neu mit jedem Aufbau der Liste
         self._to_load = None        # Warteschlange beim Nachladen für die Suche
         self.systems = {}           # {CCU: Rega.system_info()}
+        saved = self.settings.get("scheme")
+        self.scheme = saved if saved in dict(c.SCHEMES) else c.SCHEMES[0][0]
+        theme.set_scheme(self.scheme)
+        QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
+        # vor dem Aufbau, sonst behalten Knöpfe und Beschriftungen die alte Größe
+        theme.set_font_size(self.settings.get_int("font_size", theme.default_font_size(), c.FONT_SIZES))
         self._build_ui()
         self._restore()
         self._open_history()
@@ -74,20 +86,24 @@ class MainWindow(QMainWindow):
         self.type_box.setMaxVisibleItems(len(catalog.CATEGORIES))
         self.type_box.activated.connect(self.reload)
         refresh = QPushButton("Aktualisieren")
-        keys = QKeySequence.keyBindings(QKeySequence.StandardKey.Refresh)[:1] or [QKeySequence("F5")]
-        refresh.setShortcut(keys[0])        # F5, auf dem Mac Cmd+R
-        shown = keys[0].toString(QKeySequence.SequenceFormat.NativeText)
-        refresh.setToolTip(f"Liste und Eigenschaften neu lesen ({shown})")
+        refresh.setShortcut(theme.refresh_key())
+        refresh.setToolTip(f"Liste und Eigenschaften neu lesen ({theme.key_text(theme.refresh_key())})")
         refresh.clicked.connect(self._refresh)
         script = QPushButton("Skript testen ...")
         script.setToolTip("Skript auf der gewählten CCU ausführen, zeigt Ausgabe und Variablen")
         script.clicked.connect(self._show_script_window)
         self.script_window = ScriptWindow(self._run_script)
-        self.live_box = QCheckBox("Live mit Historie")
+        self.script_window.folder = str(self.settings.get("script_folder", ""))
+        log = QPushButton("Fehlerprotokoll ...")
+        log.setToolTip("Die letzten Meldungen aus dem Protokoll der gewählten CCU")
+        log.clicked.connect(self._show_log_window)
+        self.log_window = LogWindow(lambda done, failed: self._submit(None, lambda rega: rega.read_logs(), done, failed,
+                                                                      always=True))
+        self.live_box = theme.CheckBox("Live mit Historie")
         self.live_box.setToolTip("Auswahl und beobachtete Objekte abonnieren und mitschreiben.\n"
                                  "Ist nach jedem Start aus.")
         self.live_box.toggled.connect(self._live_toggled)
-        self.write_box = QCheckBox("Schreiben erlauben")
+        self.write_box = theme.CheckBox("Schreiben erlauben")
         self.write_box.setToolTip("Doppelklick auf eine schreibbare Eigenschaft (*) ändert sie.\n"
                                   "Ist nach jedem Start aus.")
         self.write_box.toggled.connect(self._mark_writable)
@@ -99,6 +115,11 @@ class MainWindow(QMainWindow):
             bar.addWidget(widget)
         bar.addStretch()
         bar.addWidget(script)
+        bar.addWidget(log)
+        view = QPushButton("Ansicht ...")
+        view.setToolTip("Farben, Schriftgröße und Zeilenhöhe")
+        view.clicked.connect(self._change_view)
+        bar.addWidget(view)
         about = QPushButton("Info")
         about.clicked.connect(self._about)
         bar.addWidget(about)
@@ -142,7 +163,7 @@ class MainWindow(QMainWindow):
         head.addWidget(self.live_box)
         head.addWidget(self.write_box)
         head.addWidget(id_button)
-        self.props = CopyTree(PROP_HEADERS, select_rows=False)
+        self.props = PropertyTree(PROP_HEADERS)
         self.props.itemDoubleClicked.connect(self._prop_activated)
         self.props.currentItemChanged.connect(lambda *_: self._show_full_value())
         self.props.extra_actions = self._prop_actions
@@ -151,17 +172,17 @@ class MainWindow(QMainWindow):
         column.setContentsMargins(0, 0, 0, 0)
         self.prop_search = TreeSearch(self.props, (P_NAME, P_VALUE, P_TEXT),
                                       "Suchen: Eigenschaft, Wert, Klartext ...")
+        self.props.header().sectionClicked.connect(lambda _: self.prop_search.refresh_later())
         column.addLayout(head)
         column.addWidget(self.prop_search)
         column.addWidget(self.props)
 
         self.value_view = QPlainTextEdit(readOnly=True)
-        self.value_view.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.history_model = HistoryModel()
         self.history_filter = HistoryFilter(self.history_model)
         self.history_view = CopyTable()
         self.history_view.setModel(self.history_filter)
-        self.only_selection = QCheckBox("Nur gewähltes Objekt")
+        self.only_selection = theme.CheckBox("Nur gewähltes Objekt")
         self.only_selection.setToolTip("Zeigt nur Einträge zu dem Objekt, das links gewählt ist.\n"
                                        "Bei Gerät und Kanal: zu allen seinen Datenpunkten.")
         self.only_selection.toggled.connect(self._update_history_filter)
@@ -223,6 +244,69 @@ class MainWindow(QMainWindow):
                                "LICENSE und NOTICE.")
         box.exec()
 
+    # --- Ansicht --------------------------------------------------------------------
+
+    def _apply_view(self, size, percent):
+        self.row_percent = percent
+        theme.set_font_size(size)
+        self.value_view.setFont(theme.fixed_font())
+        self.script_window.update_font()
+        self.log_window.update_font()
+        for view in (self.tree, self.props, self.history_view, self.script_window.variables,
+                     self.log_window.entries_view):
+            view.set_row_percent(percent)
+
+    def _set_scheme(self, scheme):
+        if scheme != self.scheme:
+            self.scheme = scheme
+            theme.set_scheme(scheme)
+
+    def _system_scheme_changed(self):
+        if self.scheme == c.SCHEMES[0][0]:
+            theme.set_scheme(self.scheme)
+
+    def _change_view(self):
+        old = self.scheme, theme.font_size(), self.row_percent
+        headers = (self.tree.header(), self.props.header(), self.history_view.horizontalHeader(),
+                   self.script_window.variables.header(), self.log_window.entries_view.header())
+        widths = [(header, [header.sectionSize(i) for i in range(header.count())]) for header in headers]
+
+        def preview(scheme, size, percent):
+            """Die Spalten wachsen mit, sonst wäre zum Beispiel der Zeitstempel abgeschnitten."""
+            self._set_scheme(scheme)
+            self._apply_view(size, percent)
+            for header, sizes in widths:
+                for column, width in enumerate(sizes):
+                    if width:                   # 0 = ausgeblendet
+                        header.resizeSection(column, round(width * size / old[1]))
+
+        dialog = ViewDialog(self, *old, preview)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            preview(*old)
+            return
+        self._list_widths = {key: [round(width * theme.font_size() / old[1]) for width in sizes]
+                             for key, sizes in self._list_widths.items()}
+
+    def _header_widths(self):
+        header = self.tree.header()
+        return [header.sectionSize(column) for column in range(header.count())]
+
+    def _switch_widths(self, key):
+        """Merkt sich die Spaltenbreiten des bisherigen Typs und stellt die des neuen ein."""
+        if key == self._widths_type:
+            return
+        self._list_widths[self._widths_type] = self._header_widths()
+        self._widths_type = key
+        self._use_widths()
+
+    def _use_widths(self):
+        header = self.tree.header()
+        last = header.logicalIndex(header.count() - 1)      # füllt immer den Rest
+        sizes = self._list_widths.get(self._widths_type, self._list_widths[BASE_WIDTHS])
+        for column, width in enumerate(sizes):
+            if column != last:
+                header.resizeSection(column, width)
+
     # --- Einstellungen --------------------------------------------------------------
 
     def _layout_parts(self):
@@ -233,7 +317,7 @@ class MainWindow(QMainWindow):
                 ("columns_props", self.props.header().saveState, self.props.header().restoreState),
                 ("columns_history", self.history_view.horizontalHeader().saveState,
                  self.history_view.horizontalHeader().restoreState),
-                *self.script_window.layout_parts())
+                *self.script_window.layout_parts(), *self.log_window.layout_parts())
 
     def _restore(self):
         self.resize(*c.DEFAULT_SIZE)
@@ -245,27 +329,36 @@ class MainWindow(QMainWindow):
             self.props.setColumnWidth(column, width)
         for column, width in enumerate((140, 110, 90, 240, 60, 90)):
             self.history_view.setColumnWidth(column, width)
+        self._apply_view(theme.font_size(),
+                         self.settings.get_int("row_percent", c.ROW_PERCENTS[0], c.ROW_PERCENTS))
         for key, _, restore in self._layout_parts():
             state = self.settings.get(key)
             if state:
                 restore(state)
+        self.props.set_alphabetical(self.settings.get_bool("props_alphabetical", False))
         self.type_box.setCurrentIndex(max(0, self.type_box.findData(self.settings.get("type", ""))))
+        self._list_widths = self.settings.load_list_widths(len(LIST_HEADERS))
+        self._list_widths.setdefault(BASE_WIDTHS, self._header_widths())
+        self._widths_type = self.type_box.currentData()
+        self._use_widths()
         self.only_selection.setChecked(self.settings.get_bool("only_selection", False))
-        self.list_search.filter_button.setChecked(self.settings.get_bool("filter_list", False))
-        self.prop_search.filter_button.setChecked(self.settings.get_bool("filter_props", False))
         self.tabs.setCurrentIndex(1 if self.settings.get_bool("tab_value", False) else 0)
 
     def _save(self):
         for key, save, _ in self._layout_parts():
             self.settings.set(key, save())
+        self.settings.set("scheme", self.scheme)
+        self.settings.set("props_alphabetical", self.props.alphabetical)
+        self.settings.set("script_folder", self.script_window.folder)
+        self.settings.set("font_size", theme.font_size())
+        self.settings.set("row_percent", self.row_percent)
         self.settings.set("ccu", self.ccu_box.currentText())
         self.settings.set("type", self.type_box.currentData())
         self.settings.set("only_selection", self.only_selection.isChecked())
-        self.settings.set("filter_list", self.list_search.filter_button.isChecked())
-        self.settings.set("filter_props", self.prop_search.filter_button.isChecked())
         self.settings.set("tab_value", self.tabs.currentIndex() == 1)
         self.settings.save_ccus(self.configs)
         self.settings.save_pins(self.pins)
+        self.settings.save_list_widths({**self._list_widths, self._widths_type: self._header_widths()})
         self.settings.sync()
 
     # --- Verbindungen ---------------------------------------------------------------
@@ -300,14 +393,20 @@ class MainWindow(QMainWindow):
             if after.get(name) != before.get(name) or name in dialog.passwords:
                 self._drop_session(name)
         self._save()
-        self._fill_ccus(self.ccu_box.currentText())
+        current = self.ccu_box.currentText()
+        if after.get(current) != before.get(current):
+            self.log_window.forget()    # gleicher Name, aber vielleicht eine andere CCU
+        self._fill_ccus(current)
 
     def _drop_session(self, name):
         session = self.sessions.pop(name, None)
         self.systems.pop(name, None)
+        if name == self.ccu_box.currentText():
+            self._set_details_job(None)     # eine Antwort kommt nicht mehr
         self._show_system()
         if session:
             self.script_window.connection_lost(name)
+            self.log_window.connection_lost(name)
             session.disconnect_all()
             session.close()
             self._show_state(self.live_label, "Live aus")
@@ -354,6 +453,7 @@ class MainWindow(QMainWindow):
 
     def _ccu_changed(self):
         self.script_window.set_ccu(self.ccu_box.currentText())
+        self.log_window.set_ccu(self.ccu_box.currentText())
         self.back.clear()
         self.back_button.setEnabled(False)
         self._clear_details()
@@ -379,9 +479,11 @@ class MainWindow(QMainWindow):
         self._show_state(self.live_label, f"{name}: {text}", failed)
 
     def _show_state(self, label, text, failed=False):
-        """Text in der Statuszeile, ohne Verbindung auf rotem Grund."""
+        """Text in der Statuszeile, ohne Verbindung auf rotem Grund (theme.py)."""
         label.setText(text)
-        label.setStyleSheet(f"background: {theme.colors(self.palette())['error']};" if failed else "")
+        label.setProperty("failed", failed)
+        label.style().unpolish(label)
+        label.style().polish(label)
 
     # --- Aufträge -------------------------------------------------------------------
 
@@ -432,9 +534,19 @@ class MainWindow(QMainWindow):
     # --- Skript testen ----------------------------------------------------------------
 
     def _show_script_window(self):
-        self.script_window.show()
-        self.script_window.raise_()
-        self.script_window.activateWindow()
+        self._to_front(self.script_window)
+
+    def _show_log_window(self):
+        was_open = self.log_window.isVisible()
+        self._to_front(self.log_window)
+        if not was_open:
+            self.log_window.reload()
+
+    @staticmethod
+    def _to_front(window):
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def _run_script(self, script, done, failed):
         return self._submit(None, lambda rega: rega.test_script(script), done, failed, always=True)
@@ -444,9 +556,14 @@ class MainWindow(QMainWindow):
     def reload(self):
         key = self.type_box.currentData()
         shown = (self.ccu_box.currentText(), key)
+        self._switch_widths(key)
         if shown != self._shown_list:
             self._shown_list = shown
             self._expanded_ids, self._current_id = set(), ""
+            self.back.clear()
+            self.back_button.setEnabled(False)
+            self._clear_details()
+            self._update_history_filter()
         elif self._items:               # neu lesen: aufgeklappte Zweige und Auswahl merken
             self._expanded_ids = {oid for oid, items in self._items.items()
                                   if any(item.isExpanded() for item in items)}
@@ -517,6 +634,7 @@ class MainWindow(QMainWindow):
         item.setText(L_TYPE, info.kind or info.type)
         set_cell(item, L_INFO, info.info)
         set_hint(item, info.hint)
+        item.setData(0, theme.INACTIVE, info.inactive)
         if info.type in catalog.BRANCH_TYPES:
             item.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
         self._mark_pinned(item, info.id)
@@ -526,7 +644,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _set_state(item, value, text, unit, time):
         shown = with_unit(value, unit)
-        set_cell(item, L_STATE, f"{shown} ({text})" if text else shown)
+        set_cell(item, L_STATE, f"{shown} ({text})" if shown and text else shown or text)
         item.setText(L_TIME, "" if catalog.is_never(time) else time)
 
     def _expand(self, item):
@@ -640,10 +758,31 @@ class MainWindow(QMainWindow):
             self.back_button.setEnabled(False)
             self._load_details(item.data(0, ROLE_INFO).id)
 
-    def _load_details(self, oid):
-        self._submit("details", lambda rega: rega.details(oid, True), self._show_details)
+    def _load_details(self, oid, show_wait=True):
+        job = object()
+
+        def done(details):
+            if job is self._details_job:        # sonst wurde inzwischen geleert oder anderes gewählt
+                self._set_details_job(None)
+                self._show_details(details)
+
+        def failed(_error):
+            if job is self._details_job:
+                self._set_details_job(None)
+
+        if self._submit("details", lambda rega: rega.details(oid, True), done, failed):
+            self._set_details_job(job, show_wait)
+
+    def _set_details_job(self, job, show_wait=True):
+        """Solange gewählte Eigenschaften geladen werden, zeigt der Mauszeiger den Wartekringel."""
+        self._details_job = job
+        if job and show_wait:
+            self.main_split.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.main_split.unsetCursor()
 
     def _clear_details(self):
+        self._set_details_job(None)
         self.current = None
         self.selection_ids = []
         self._live_props.clear()
@@ -664,10 +803,11 @@ class MainWindow(QMainWindow):
         self.selection_ids = details.live_ids
         self._show_title(details.info)
         for prop in details.properties:
-            item = self._prop_item(prop)
+            item = self._prop_item(prop, self.props.topLevelItemCount())
             self.props.addTopLevelItem(item)
             name = item.text(P_NAME)
             item.setExpanded(name in opened or (prop.name == "Datenpunkte" and name not in closed))
+        self.props.sort_rows()
         self.props.verticalScrollBar().setValue(scroll)
         self._mark_writable()
         self.prop_search.refresh()
@@ -708,22 +848,24 @@ class MainWindow(QMainWindow):
         return True
 
     def _prop_roots(self):
-        return [self.props.topLevelItem(i) for i in range(self.props.topLevelItemCount())]
+        """Oberste Zeilen in der festen Reihenfolge, egal wie gerade sortiert ist."""
+        return sorted((self.props.topLevelItem(i) for i in range(self.props.topLevelItemCount())),
+                      key=lambda item: item.order)
 
-    def _prop_item(self, prop):
-        item = QTreeWidgetItem()
+    def _prop_item(self, prop, order):
+        name = catalog.DISPLAY_NAMES.get(prop.name, prop.name)
+        item = PropertyItem((name,), name, order, group=prop.group)
         item.setData(0, ROLE_PROP, prop)
-        item.setText(P_NAME, catalog.DISPLAY_NAMES.get(prop.name, prop.name))
         set_cell(item, P_VALUE, prop.value)
         set_cell(item, P_TEXT, prop.text)
         set_hint(item, prop.hint)
         if prop.live_id:
             self._live_props.setdefault(prop.live_id, []).append(item)
         for child in prop.children:
-            item.addChild(self._prop_item(child))
+            item.addChild(self._prop_item(child, item.childCount()))
         if len(prop.refs) > 1:
             for ref in prop.refs:
-                child = QTreeWidgetItem([ref.type, ref.id, ref.name])
+                child = PropertyItem((ref.type, ref.id, ref.name), order=item.childCount())
                 child.setData(0, ROLE_PROP, _reference(ref))
                 item.addChild(child)
         return item
@@ -832,6 +974,7 @@ class MainWindow(QMainWindow):
             self._set_state(item, info.value, info.text, info.unit, info.time)
             set_cell(item, L_INFO, info.info)
             set_hint(item, info.hint)
+            item.setData(0, theme.INACTIVE, info.inactive)
 
     # --- Live -------------------------------------------------------------------------------
 
@@ -970,8 +1113,12 @@ class MainWindow(QMainWindow):
             self._reread_timer.start()
 
     def _reread(self):
-        if self.current:
-            self._load_details(self.current.id)
+        if self._details_job:
+            # Würde die laufende Abfrage verdrängen. Die kann aber älter sein als die
+            # Meldung, deshalb danach trotzdem neu lesen.
+            self._reread_timer.start()
+        elif self.current:
+            self._load_details(self.current.id, show_wait=False)
 
     def _update_history_filter(self):
         only = self.only_selection.isChecked()
@@ -984,6 +1131,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._save()
         self.script_window.close()
+        self.log_window.close()
         self.hide()
         QApplication.processEvents()
         sessions = list(self.sessions.values())

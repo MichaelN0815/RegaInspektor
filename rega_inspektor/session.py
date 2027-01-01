@@ -221,7 +221,8 @@ class CcuSession(QObject):
         for oid, info in infos.items():
             state = (info.time, info.value)
             if self._last.get(oid) != state:
-                entries.append((kind if oid in self._last else START, Change(oid, *state)))
+                if not info.no_value:
+                    entries.append((kind if oid in self._last else START, Change(oid, *state)))
                 self._last[oid] = self._just_read[oid] = state
         if entries:
             self.history.emit(self.config.name, sorted(entries, key=lambda entry: entry[1].time))

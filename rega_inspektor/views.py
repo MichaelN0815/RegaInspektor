@@ -4,7 +4,7 @@ from collections import deque
 
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt
 from PyQt6.QtGui import QAction, QKeySequence
-from PyQt6.QtWidgets import QAbstractItemView, QApplication, QMenu, QTreeWidget, QTableView
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QMenu, QTableView, QTreeWidget, QTreeWidgetItem
 
 from . import constants as c, theme
 
@@ -126,11 +126,54 @@ class CopyTree(CopyMixin, QTreeWidget):
         self.header().setStretchLastSection(True)
         self.init_copy()
 
+    def set_row_percent(self, percent):
+        self.row_delegate.row_percent = percent
+        self.scheduleDelayedItemsLayout()
+
     def drawBranches(self, painter, rect, index):
         color = self.row_delegate.row_color(index)
         if color:
             painter.fillRect(rect, color)
         super().drawBranches(painter, rect, index)
+
+
+class PropertyItem(QTreeWidgetItem):
+    """Zeile in PropertyTree. order: Platz in der festen Reihenfolge, group: Gruppe mit Unterzeilen."""
+
+    def __init__(self, texts=(), name="", order=0, group=False):
+        super().__init__(list(texts))
+        self.name = name.lower()
+        self.order = order
+        self.group = group
+
+    def __lt__(self, other):
+        # Gruppen behalten ihren Platz über oder unter den Eigenschaften
+        if self.parent() or self.group or other.group or not self.treeWidget().alphabetical:
+            return self.order < other.order
+        return self.name < other.name
+
+
+class PropertyTree(CopyTree):
+    """Ein Klick auf die erste Überschrift schaltet die alphabetische Sortierung an und aus."""
+
+    def __init__(self, headers):
+        super().__init__(headers, select_rows=False)
+        self.headerItem().setToolTip(0, "Klick: alphabetisch sortieren, nochmal: wieder nach Bedeutung")
+        self.header().sectionClicked.connect(
+            lambda column: self.set_alphabetical(self.alphabetical != (column == 0)))
+        self.set_alphabetical(False)
+
+    def set_alphabetical(self, on):
+        self.alphabetical = on
+        header = self.header()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(on)
+        if on:      # Qt hat den Pfeil beim Klick schon umgesetzt
+            header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        self.sort_rows()
+
+    def sort_rows(self):
+        self.model().sort(0, Qt.SortOrder.AscendingOrder)
 
 
 class CopyTable(CopyMixin, QTableView):
@@ -139,9 +182,14 @@ class CopyTable(CopyMixin, QTableView):
         self.setAlternatingRowColors(True)
         self.setWordWrap(False)
         self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(self.fontMetrics().height() + 6)
         self.horizontalHeader().setStretchLastSection(True)
         self.init_copy()
+        self.set_row_percent(c.ROW_PERCENTS[0])
+
+    def set_row_percent(self, percent):
+        self.ensurePolished()               # erst dann gilt die Schrift aus dem Stylesheet
+        height = self.fontMetrics().height() + c.TABLE_ROW_PADDING
+        self.verticalHeader().setDefaultSectionSize(height * percent // 100)
 
 
 def set_cell(item, column, text):
