@@ -76,6 +76,11 @@ class TreeSearch(QWidget):
 
     # --- Zustand ------------------------------------------------------------------
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "filter_button"):
+            self.filter_button.setIcon(_funnel_icon(self.palette()))
+
     def needle(self):
         return c.SEARCH_OR.join(self._terms())
 

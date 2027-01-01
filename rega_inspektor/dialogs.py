@@ -5,11 +5,11 @@ from dataclasses import replace
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit,
-    QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
+    QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout)
 
-from . import constants as c, passwords
+from . import constants as c, passwords, theme
 from .discovery import find_ccus
 from .jsonapi import CcuError, split_host
 from .settings import CcuConfig
@@ -24,6 +24,7 @@ def _buttons(dialog, layout):
     box.accepted.connect(dialog.accept)
     box.rejected.connect(dialog.reject)
     layout.addWidget(box)
+    return box
 
 
 class CcuDialog(QDialog):
@@ -38,14 +39,14 @@ class CcuDialog(QDialog):
         self._name = QLineEdit(self._config.name)
         self._host = QLineEdit(self._config.host)
         self._host.setPlaceholderText("z.B. 192.168.1.10")
-        self._https = QCheckBox("HTTPS verwenden")
+        self._https = theme.CheckBox("HTTPS verwenden")
         self._https.setChecked(self._config.https)
         self._user = QLineEdit(self._config.user)
         self._password = QLineEdit()
         self._password.setEchoMode(QLineEdit.EchoMode.Password)
         if self._config.secret:
             self._password.setPlaceholderText("gespeichert, leer lassen = unverändert")
-        self._store = QCheckBox("Kennwort verschlüsselt speichern")
+        self._store = theme.CheckBox("Kennwort verschlüsselt speichern")
         self._store.setToolTip("Lesen kann es nur dein Benutzerkonto auf diesem Rechner.")
         self._store.setChecked(bool(self._config.secret))
         if not passwords.can_store():
@@ -206,6 +207,48 @@ class CcuListDialog(QDialog):
         if row >= 0:
             del self.configs[row]
             self._fill(row)
+
+
+class ViewDialog(QDialog):
+    """Farben, Schriftgröße, Zeilenhöhe. Jede Änderung ist sofort zu sehen: preview(schema, größe, prozent)."""
+
+    def __init__(self, parent, scheme, size, percent, preview):
+        super().__init__(parent)
+        self.setWindowTitle("Ansicht")
+        # bleibt gleich groß, sonst wandern die Pfeile unter dem Mauszeiger weg
+        self.setStyleSheet(f"* {{ font-size: {size}pt; }}")
+        self.scheme_box = QComboBox()
+        for key, label in c.SCHEMES:
+            self.scheme_box.addItem(label, key)
+        self.scheme_box.setCurrentIndex(self.scheme_box.findData(scheme))
+        self.size_box = self._spin_box(c.FONT_SIZES, size, " pt")
+        self.row_box = self._spin_box(c.ROW_PERCENTS, percent, " %")
+        self.row_box.setSingleStep(c.ROW_PERCENT_STEP)
+        for signal in (self.scheme_box.currentIndexChanged, self.size_box.valueChanged,
+                       self.row_box.valueChanged):
+            signal.connect(lambda _: preview(self.scheme_box.currentData(), self.size_box.value(),
+                                             self.row_box.value()))
+        form = QFormLayout()
+        form.addRow("Farben", self.scheme_box)
+        form.addRow("Schriftgröße", self.size_box)
+        form.addRow("Zeilenhöhe", self.row_box)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        standard = _buttons(self, layout).addButton("Standard", QDialogButtonBox.ButtonRole.ResetRole)
+        standard.clicked.connect(self._reset)
+
+    def _spin_box(self, limits, value, suffix):
+        box = QSpinBox()
+        box.setRange(*limits)
+        box.setValue(value)
+        box.setSuffix(suffix)
+        box.setKeyboardTracking(False)          # erst nach der Eingabe, nicht nach jeder Ziffer
+        return box
+
+    def _reset(self):
+        self.scheme_box.setCurrentIndex(0)
+        self.size_box.setValue(theme.default_font_size())
+        self.row_box.setValue(c.ROW_PERCENTS[0])
 
 
 class WriteDialog(QDialog):

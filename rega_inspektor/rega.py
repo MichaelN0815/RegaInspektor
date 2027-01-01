@@ -10,7 +10,7 @@ import secrets
 from dataclasses import dataclass, field
 from urllib.parse import unquote_to_bytes
 
-from . import catalog, constants as c, timemodule
+from . import catalog, constants as c, logfile, timemodule
 from .jsonapi import CcuError, ConnectionFailed
 
 END_MARK = "."
@@ -39,6 +39,7 @@ class ObjectInfo:
     labels: tuple = ("", "", "")        # ValueName0, ValueName1, ValueList
     kind: str = ""                      # Typ einer Systemvariablen: Logik, Werte, Text ...
     hint: str = ""                      # Klartext des (verwendeten) Zeitmoduls
+    inactive: bool = False              # abgeschaltetes Programm
 
     def text_for(self, value):
         """Klartext zu einem anderen Wert desselben Objekts."""
@@ -164,7 +165,13 @@ def with_unit(value, unit):
 
 
 def time_and_text(time, text):
+    if text == catalog.NO_VALUE:
+        return text
     return " | ".join(filter(None, ("nie" if catalog.is_never(time) else time, text)))
+
+
+# Vor dem Lesen der Eigenschaften aus catalog.ASKS_DEVICE zu prüfen
+_HAS_VALUE = "o.Timestamp().ToInteger()!=0"
 
 
 # --- Abfragen -----------------------------------------------------------------
@@ -209,6 +216,22 @@ class Rega:
         cells = [_decode(cell) for cell in tail.split("\t")[1:]]
         return ScriptResult(_redecode(output), [(name, types[name], value)
                                                 for name, value in zip(names, cells)])
+
+    def read_logs(self):
+        """Das Ende der Protokolle aller Quellen, nach Zeit sortiert."""
+        # an den Bytes 0 und 255 würde die ReGa die Ausgabe abschneiden
+        parts = "".join(f'o="";e="";system.Exec("tail -c {c.LOG_TAIL_BYTES} {path} | tr -d \'\\\\000\\\\377\'",&o,&e);'
+                        'Write(o.UriEncode()#"\n");' for path in c.LOG_FILES)
+        answer = self.run(f'string o;string e;Write(system.Date("%Y-%m-%d")#"\n");{parts}Write("{END_MARK}");')
+        today, *files = answer.split("\n")
+        if files[-1:] != [END_MARK]:
+            raise ConnectionFailed("Das Protokoll ließ sich nicht vollständig lesen.")
+        entries = []
+        for text in files[:-1]:
+            # zeilenweise dekodieren, die Programme auf der CCU schreiben verschiedene Zeichensätze
+            lines = [decode_bytes(raw.rstrip(b"\r")) for raw in unquote_to_bytes(text).split(b"\n")]
+            entries += logfile.parse(lines, today)
+        return sorted(entries, key=lambda entry: entry.time)
 
     def _records(self, script):
         """Führt ein Skript aus, das je Datensatz eine Zeile schreibt."""
@@ -266,13 +289,15 @@ class Rega:
         result = {}
         for start in range(0, len(ids), c.DESCRIBE_CHUNK):
             for row in self._records(self._describe_script(ids[start:start + c.DESCRIBE_CHUNK])):
-                row += [""] * (12 - len(row))
-                oid, otype, name, info, value, time, unit, vtype, name0, name1, entries, subtype = row[:12]
+                row += [""] * (13 - len(row))
+                oid, otype, name, info, value, time, unit, vtype, name0, name1, entries, subtype, active = row[:13]
                 value = clean_value(value, vtype)
-                result[oid] = ObjectInfo(oid, otype, name, info, value,
-                                         value_text(value, name0, name1, entries), time,
+                text = (catalog.NO_VALUE if otype in catalog.ASKS_DEVICE_TYPES and catalog.is_never(time)
+                        else value_text(value, name0, name1, entries))
+                result[oid] = ObjectInfo(oid, otype, name, info, value, text, time,
                                          html.unescape(unit), (name0, name1, entries),
-                                         kind=catalog.value_kind(otype, vtype, subtype))
+                                         kind=catalog.value_kind(otype, vtype, subtype),
+                                         inactive=active == "false")
         self._add_time_modules(result)
         return result
 
@@ -321,7 +346,8 @@ class Rega:
         by_type = {
             "DEVICE": f'Write("\\t"#{g("HssType")}#"%20"#{g("Address")});',
             "CHANNEL": f'Write("\\t"#{g("ChnLabel")}#"%20"#{g("Address")}#"\\t\\t"#{g("LastDPActionTime")});',
-            "PROGRAM": f'Write("\\t"#{g("PrgInfo")}#"\\t\\t"#{g("ProgramLastExecuteTime")});',
+            "PROGRAM": f'Write("\\t"#{g("PrgInfo")}#"\\t\\t"#{g("ProgramLastExecuteTime")}'
+                       f'#"\\t\\t\\t\\t\\t\\t\\t"#{g("Active")});',
             "ENUM": f'Write("\\t"#{g("EnumInfo")});',
             "INTERFACE": f'Write("\\t"#{g("InterfaceUrl")});',
             "RULE": 'if(o.RuleParentID()==o.RuleProgramID()){Write("\\tWENN");}'
@@ -332,9 +358,11 @@ class Rega:
                                  'else{if(o.DestinationParam()==ivtString){Write("\\tSkript");}}',
         }
         by_type.update({name: dp for name in catalog.VALUE_TYPES})
+        guarded = f'w="";if({_HAS_VALUE}){{w={g("Value")};}}' + dp.replace(g("Value"), "w")
+        by_type.update({name: guarded for name in catalog.ASKS_DEVICE_TYPES})
         cases = "".join(f'if(t=="{name}"){{{code}}}' for name, code in by_type.items())
         joined = "\\t".join(ids)
-        return (f'string i;string t;object o;object r;foreach(i,"{joined}"){{o=dom.GetObject(i.ToInteger());'
+        return (f'string i;string t;string w;object o;object r;foreach(i,"{joined}"){{o=dom.GetObject(i.ToInteger());'
                 'if(o){t=o.TypeName();Write(i#"\\t"#t#"\\t"#o.Name().UriEncode());'
                 f'{cases}Write("\\n");}}}}')
 
@@ -403,7 +431,7 @@ class Rega:
         values, failed = {}, set()
         remaining = wanted
         for _ in range(c.MAX_PROPERTY_RETRIES):
-            values.update(self._read_values(oid, remaining))
+            values.update(self._read_values(oid, remaining, info.type))
             # Bricht das Skript ab, war die erste fehlende Eigenschaft schuld
             missing = [entry for entry in remaining if entry[0] not in values]
             if not missing:
@@ -432,7 +460,11 @@ class Rega:
             else:
                 if name == "ValueUnit":
                     value = html.unescape(value)
-                text = catalog.explain(name, value)
+                elif name in ("RightVal1", "RightVal2") and values.get(f"{name}ValType") == catalog.IVT_FLOAT:
+                    value = clean_value(value, catalog.IVT_FLOAT)
+                text = catalog.explain(name, value, values.get("LeftValType", ""))
+                if name == "DestinationValueParam" and values.get(f"{name}Type") == catalog.IVT_DELAY:
+                    value, text = catalog.delay(value)
             hint = refs[0].hint if len(refs) == 1 else ""
             if hint:
                 text = hint.partition("\n")[0]
@@ -442,11 +474,13 @@ class Rega:
             result.append(prop)
         return result
 
-    def _read_values(self, oid, wanted):
+    def _read_values(self, oid, wanted, otype):
         parts = []
         for name, kind in wanted:
             read = (f"x=o.{name}();if(x){{Write(x.ID());}}" if kind == catalog.OBJ
                     else f"Write(o.{name}().ToString().UriEncode());")
+            if name in catalog.ASKS_DEVICE and otype in catalog.ASKS_DEVICE_TYPES:
+                read = f"if({_HAS_VALUE}){{{read}}}"
             parts.append(f'Write("{name}\\t");{read}Write("\\t{END_MARK}\\n");')
         output = self.run(f"object x;object o=dom.GetObject({oid});if(o){{{''.join(parts)}}}")
         values = {}

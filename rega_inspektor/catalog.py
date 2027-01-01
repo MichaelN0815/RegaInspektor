@@ -31,38 +31,42 @@ _DP_TAIL = _plain(
     "ValueType ValueTypeStr ValueSubType ValueList ValueMin ValueMax ValueName0 "
     "ValueName1 Operations DPInfo DPArchive LastTriggerTime") + [
     ("LastTriggerID", REF), ("Channel", REF),
-    ("DPUsageCount", PLAIN), ("DPEnumUsagePrograms", REFS)] + _plain(
+    ("DPUsageCount", PLAIN), ("DPEnumUsagePrograms", REFS)]
+_DP_SECONDS = _plain(
     "TimestampSeconds LastTimestampSeconds LastChangeTimestampSeconds "
     "ValueChangeTimestampSeconds EventTimestampSeconds LastTriggerTimeSeconds")
-_DP = _DP_HEAD + _COMMON + _DP_TAIL
+
+
+def _dp(special=(), head=_DP_HEAD):
+    """Zustand, Allgemeines, Besonderes des Typs, Beschreibung und zuletzt die Zeitstempel als Zahl."""
+    return head + _COMMON + list(special) + _DP_TAIL + _DP_SECONDS
+
 
 PROPERTIES = {
     "DEVICE": _COMMON + _plain("Address HssType Label") + [
         ("Interface", REF), ("Channels", REFS)] + _plain(
         "CreatingCompleted ReadyConfig LastTestCompletedTime "
         "LastTestCompletedTimeSeconds"),
-    "CHANNEL": _plain("LastTimestamp LastDPActionTime") + _COMMON + _plain(
+    "CHANNEL": _plain("LastDPActionTime") + _COMMON + _plain(
         "Address HssType HssParentType Label ChnLabel ChannelType "
         "ChnNumber ChnDirection") + [
         ("Device", REF), ("Interface", REF), ("ChnRoom", REFS), ("ChnFunction", REFS),
         ("DPs", REFS), ("DefaultDPWrite", REF), ("ChnGroupPartnerId", REF),
         ("ChnEnumDPUsagePrograms", REFS)] + _plain(
         "ChnDPUsageCount ChnLinkCount ChnArchive ChnAESActive ChnAESOperation "
-        "ReadyConfig LastTimestampSeconds LastDPActionTimeSeconds"),
-    "HSSDP": _DP + _plain("HSSID HssType HSSAddress EnumSpecialIDs"),
-    "VARDP": _DP,
-    "ALARMDP": _plain("Value Timestamp AlState AlOccurrenceTime AlCounter")
-        + _DP_HEAD[2:] + _COMMON + _DP_TAIL + _plain("AlType AlExpression") + [
-        ("AlTriggerDP", REF), ("AlDestMapDP", REF),
-        ("AlCondition", OBJ)] + _plain(
-        "AlOccurrenceTimeSeconds"),
-    "CALENDARDP": _DP + _plain(
+        "ReadyConfig LastDPActionTimeSeconds"),
+    "HSSDP": _dp(_plain("HSSID HssType HSSAddress EnumSpecialIDs")),
+    "VARDP": _dp(),
+    "ALARMDP": _dp(_plain("AlType AlExpression") + [
+        ("AlTriggerDP", REF), ("AlDestMapDP", REF), ("AlCondition", OBJ)],
+        _plain("Value Timestamp AlState AlOccurrenceTime AlCounter") + _DP_HEAD[2:])
+        + _plain("AlOccurrenceTimeSeconds"),
+    "CALENDARDP": _dp(_plain(
         "TimerType Time Begin End Period Weekdays SunOffsetType CalDuration "
         "CalRepeatTime CalRepetitionCount CalRepetitionValue CalStartOffset CalEndOffset "
         "CalRandomOffset CalStartEarliest CalStartLatest CalEndEarliest CalEndLatest "
-        "CalEndAtSunrise Next"),
-    "MAPDP": _DP + _plain("BreakOnRestart Expression") + [
-        ("Condition", OBJ)],
+        "CalEndAtSunrise Next")),
+    "MAPDP": _dp(_plain("BreakOnRestart Expression") + [("Condition", OBJ)]),
     "PROGRAM": _plain("Active ProgramLastExecuteTime") + _COMMON + _plain(
         "PrgInfo ExecuteOnStartup BreakOnRestart") + [
         ("DayTypeProgId", REF), ("ProgramCopyID", REF), ("Rule", OBJ),
@@ -73,11 +77,11 @@ PROPERTIES = {
         ("RuleParentID", REF), ("RuleProgramID", REF)],
     "CONDITION": _COMMON + _plain("CndOperatorType CndSingleCount") + [
         ("CndSingleConditions", REFS), ("CndParent", REF)],
-    "SINGLECONDITION": _COMMON + _plain("ConditionType ConditionType2 OperatorType "
-        "NegateCondition LeftValType") + [
-        ("LeftVal", PLAIN)] + _plain(
-        "RightVal1ValType RightVal1 RightVal2ValType RightVal2") + [
-        ("ConditionChannel", REF), ("ConditionParent", REF)],
+    # liest sich von oben nach unten wie die Bedingung im Editor
+    "SINGLECONDITION": _COMMON + [
+        ("ConditionType2", PLAIN), ("ConditionChannel", REF), ("LeftVal", PLAIN)] + _plain(
+        "LeftValType NegateCondition ConditionType RightVal1 RightVal1ValType RightVal2 RightVal2ValType "
+        "OperatorType") + [("ConditionParent", REF)],
     "DESTINATION": _COMMON + _plain("BreakOnRestart DestSingleCount") + [
         ("DestSingleDestinations", REFS), ("DstParent", REF)],
     "SINGLEDESTINATION": _COMMON + _plain("DestinationParam DestinationValueType "
@@ -97,6 +101,13 @@ DEFAULT_PROPERTIES = _COMMON
 
 LIVE_TYPES = ("HSSDP", "VARDP", "ALARMDP")      # Objekte, die sich abonnieren lassen
 VALUE_TYPES = LIVE_TYPES + ("CALENDARDP", "MAPDP")
+
+# Hat ein Gerätedatenpunkt seit dem Start der ReGa noch keinen Wert, fragen diese Methoden die Schnittstelle.
+# Das ändert den Zeitstempel, und kennt auch sie keinen Wert, gibt es Fehler im Log der CCU.
+ASKS_DEVICE_TYPES = ("HSSDP",)
+ASKS_DEVICE = ("Value", "ValueName")
+NO_VALUE = "noch kein Wert"
+
 PARAMSET_TYPES = ("DEVICE", "CHANNEL")
 
 # Typen, die in der Liste links einen Zweig haben
@@ -145,6 +156,8 @@ MULTILINE = ("Value", "DPInfo", "PrgInfo", "EnumInfo")
 OPERATION_WRITE = 2
 IVT_BINARY, IVT_FLOAT, IVT_INTEGER = "2", "4", "16"
 IVT_STRING = "20"
+IVT_CURRENT_DATE = "24"         # Bedingung mit Zeitmodul
+IVT_DELAY = "28"                # Aktivität mit Verzögerung
 IST_ENUM = "29"
 IVT_IDS = ("18", "19")          # ivtObjectId, ivtSystemId
 
@@ -166,11 +179,24 @@ _ist = {str(k): "ist" + v for k, v in _IST.items()}
 _operator = {"0": "OPERATOR_NONE", "1": "OPERATOR_AND", "2": "OPERATOR_OR", "3": "OPERATOR_XOR"}
 
 VALUE_TEXTS = {
-    "ValueType": _ivt, "LeftValType": _ivt, "RightVal1ValType": _ivt, "RightVal2ValType": _ivt,
-    "DestinationParam": _ivt, "DestinationValueType": _ivt, "DestinationValueParamType": _ivt,
+    "ValueType": _ivt, "RightVal1ValType": _ivt, "RightVal2ValType": _ivt,
+    "LeftValType": {**_ivt, "0": "leer (ivtEmpty)", "18": "ID eines Datenpunkts (ivtObjectId)",
+                    "19": "ID einer Systemvariable (ivtSystemId)",
+                    "24": "Zeitmodul steht in RightVal1 (ivtCurrentDate)"},
+    "DestinationParam": {**_ivt, "0": "leer (ivtEmpty), es passiert nichts", "18": "Geräteauswahl (ivtObjectId)",
+                         "19": "Systemvariable (ivtSystemId)", "20": "Skript (ivtString)"},
+    "DestinationValueType": _ivt, "DestinationValueParamType": {**_ivt, "0": "sofort (ivtEmpty)", "28": "verzögert um (ivtDelay)"},
     "ValueSubType": _ist,
     "CndOperatorType": _operator, "OperatorType": _operator, "RuleOperatorType": _operator,
-    "ConditionType2": {"4": "bei Änderung auslösen", "13": "bei Aktualisierung auslösen",
+    "NegateCondition": {"true": "NICHT Bei", "false": "Bei"},
+    "ConditionType": {
+        **dict.fromkeys(("2", "4", "7", "13", "14", "15"), "Bedeutung undokumentiert"),
+        "1": "gleich RightVal1 (Auswahl, Text, Taste)", "3": "Zeitsteuerung",
+        "5": "gleich RightVal1 (Zahl)", "6": "ab RightVal1 bis unter RightVal2",
+        "8": "größer als RightVal1", "9": "größer oder gleich RightVal1",
+        "10": "kleiner als RightVal1", "11": "kleiner oder gleich RightVal1",
+        "12": "ungleich RightVal1", "16": "bei jedem Wert"},
+    "ConditionType2": {"1": "Grundeinstellung (Tasten)", "4": "bei Änderung auslösen", "13": "bei Aktualisierung auslösen",
                        "15": "nur prüfen"},
     "AlState": {"0": "asNone", "1": "asOncoming", "2": "asReceipted"},
     "AlType": {str(i): "at" + n for i, n in enumerate(
@@ -182,6 +208,8 @@ VALUE_TEXTS = {
     "SunOffsetType": {str(i): "sot" + n for i, n in enumerate(
         "None Sunrise BeforeSunrise AfterSunrise Sunset BeforeSunset AfterSunset".split())},
 }
+# Bei Zeitmodulen heißt derselbe Auslöser in der WebUI anders
+TIME_MODULE_TEXTS = {"ConditionType2": {"13": "zu Zeitpunkten auslösen"}}
 OPERATION_NAMES = ((1, "lesen"), (2, "schreiben"), (4, "Ereignis"))
 
 
@@ -201,8 +229,25 @@ def is_never(time):
     return time.startswith("1970-01-01")
 
 
-def explain(name, value):
-    """Klartext zu einem Zahlencode, sonst leer."""
+def delay(time):
+    """Verzögerung einer Aktivität: (HH:MM:SS, Klartext).
+
+    Die ReGa speichert sie als Uhrzeit und ergänzt beim Lesen das heutige Datum.
+    """
+    clock = time.rpartition(" ")[2]
+    parts = clock.split(":")
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return time, ""
+    words = (("Stunde", "Stunden"), ("Minute", "Minuten"), ("Sekunde", "Sekunden"))
+    text = " ".join(f"{number} {one if number == 1 else many}"
+                    for number, (one, many) in zip(map(int, parts), words) if number)
+    return clock, text or "0 Sekunden"
+
+
+def explain(name, value, left_type=""):
+    """Klartext zu einem Zahlencode, sonst leer. left_type: LeftValType der Bedingung."""
+    if left_type == IVT_CURRENT_DATE and value in TIME_MODULE_TEXTS.get(name, {}):
+        return TIME_MODULE_TEXTS[name][value]
     if name == "Operations" and value.isdigit():
         return ", ".join(text for bit, text in OPERATION_NAMES if int(value) & bit)
     if is_never(value):

@@ -42,11 +42,20 @@ Unter Linux und macOS entsteht dafür eine eigene Python-Umgebung im Ordner `.ve
 - Ein Doppelklick rechts auf eine Zeile mit genau einem Verweis öffnet das Objekt, "Zurück" führt wieder hin.
 - Bedingungen mit Zeitmodul zeigen dessen Einstellung im Klartext, der Tooltip auch Serienmuster und Gültigkeit.
 - Strg+C (Mac: Cmd+C) kopiert die markierten Zellen, das Kontextmenü auch ganze Zeilen und alles. Lange Texte wie Skripte stehen ungekürzt unter "Voller Wert".
+- Die Eigenschaften stehen nach Bedeutung sortiert, das Wichtigste zuerst. Ein Klick auf die Überschrift "Eigenschaft" sortiert alphabetisch, ein zweiter stellt die Ausgangsreihenfolge wieder her.
+- Die Spaltenbreiten links merkt sich das Programm für jeden Typ getrennt.
+- Inaktive Programme stehen links in grauer Schrift.
+- "noch kein Wert" heißt: Die ReGa hat von diesem Gerätedatenpunkt seit ihrem Start noch nichts bekommen. Der Inspektor fragt dann nicht beim Gerät nach.
+- "Ansicht ..." ändert Farben (hell, dunkel oder wie das System), Schriftgröße und Zeilenhöhe, zu sehen ist es sofort.
 - "Schreiben erlauben" ist nach jedem Start aus. Schreibbare Zeilen haben einen `*`, ein Doppelklick öffnet die Eingabe.
+
+### Fehlerprotokoll
+
+"Fehlerprotokoll ..." zeigt in einem eigenen Fenster die letzten Meldungen aus `messages` und `hmserver.log` der gewählten CCU, nach Zeit sortiert, die neuesten unten. Eingrenzen lässt es sich nach Stufe und mit dem Suchfeld. Gelesen wird beim Öffnen und mit "Aktualisieren", von jeder Datei höchstens die letzten 256 KB.
 
 ### Skript testen
 
-"Skript testen ..." öffnet ein eigenes Fenster und führt das Skript auf der gewählten CCU aus (Strg+Enter). Vorher läuft die Syntaxprüfung der ReGa, bei einem Fehler wird nichts ausgeführt und der Cursor springt an die Stelle. Darunter stehen die Ausgabe und die Endwerte der Skriptvariablen. Nach `quit` oder einem Laufzeitfehler fehlen die Variablen. Ein Skript kann Werte ändern und Geräte schalten, auch wenn "Schreiben erlauben" aus ist. Das Skript bleibt bis zum Beenden des Programms im Fenster, gespeichert wird es nicht.
+"Skript testen ..." öffnet ein eigenes Fenster und führt das Skript auf der gewählten CCU aus (Strg+Enter). Vorher läuft die Syntaxprüfung der ReGa, bei einem Fehler wird nichts ausgeführt und der Cursor springt an die Stelle. Darunter stehen die Ausgabe und die Endwerte der Skriptvariablen. Nach `quit` oder einem Laufzeitfehler fehlen die Variablen. Ein Skript kann Werte ändern und Geräte schalten, auch wenn "Schreiben erlauben" aus ist. Mit "Import" und "Export" lässt sich das Skript als `.hm`-Datei laden und speichern. Von selbst gespeichert wird es nicht, es bleibt nur bis zum Beenden des Programms im Fenster.
 
 ### Live mit Historie
 
